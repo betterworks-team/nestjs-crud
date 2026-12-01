@@ -89,6 +89,17 @@ export class CrudService<T extends EntityType> {
     }
 
     /**
+     * 관계 로드 방식.
+     * 여러 컬렉션 관계를 한 번의 JOIN으로 읽으면 행 수가 각 컬렉션 크기의 곱이 되어
+     * (예: 10개 컬렉션 × 각 5~10행 = 수십만 행) 메모리가 터진다. 관계별 개별 쿼리로 읽는다.
+     * 'query' 방식은 기본키로 관계를 묶으므로, select에서 기본키가 빠진 경우에만 JOIN을 유지한다.
+     */
+    private relationLoadStrategyFor(select?: string[]): 'query' | 'join' {
+        if (!select) return 'query';
+        return this.primaryKey.every((key) => select.includes(key)) ? 'query' : 'join';
+    }
+
+    /**
      * CREATE 작업 후 entity의 OneToMany 관계에 부모 ID를 설정합니다.
      * repository.create() 후 호출되어야 합니다.
      *
@@ -567,13 +578,15 @@ export class CrudService<T extends EntityType> {
 
         // 3. 엔티티 조회
         // 중첩된 관계가 있어도 repository.findOne을 사용 (TypeORM이 올바르게 처리함)
+        const select = (crudReadOneRequest.selectColumns ?? this.columnNames).filter(
+            (columnName) => !crudReadOneRequest.excludedColumns?.includes(columnName),
+        );
         const entity = await this.repository.findOne({
-            select: (crudReadOneRequest.selectColumns ?? this.columnNames).filter(
-                (columnName) => !crudReadOneRequest.excludedColumns?.includes(columnName),
-            ),
+            select,
             where: processedParams as FindOptionsWhere<T>,
             withDeleted: crudReadOneRequest.softDeleted,
             relations: crudReadOneRequest.relations,
+            relationLoadStrategy: this.relationLoadStrategyFor(select),
         });
 
         if (_.isNil(entity)) {
@@ -881,6 +894,7 @@ export class CrudService<T extends EntityType> {
             const entities = await this.repository.find({
                 where: { [primaryKeyName]: In(ids) } as FindOptionsWhere<T>,
                 relations: relationsToLoad,
+                relationLoadStrategy: this.relationLoadStrategyFor(),
             });
 
             // 4. Create a map for fast lookup
@@ -981,6 +995,7 @@ export class CrudService<T extends EntityType> {
                 .findOne({
                     where: crudUpdateRequest.params as unknown as FindOptionsWhere<T>,
                     relations: relationsToLoad,
+                    relationLoadStrategy: this.relationLoadStrategyFor(),
                 })
                 .then(async (entity: T | null) => {
                     if (!entity) {

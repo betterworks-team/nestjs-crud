@@ -94,9 +94,13 @@ class ProfileService extends CrudService<Profile> {
 
 @Crud({
     entity: Profile,
-    only: ['show', 'update'],
+    only: ['index', 'show', 'update'],
     allowedParams: ['name', 'experiences', 'projects'],
     routes: {
+        index: {
+            allowedIncludes: ['tags', 'experiences', 'projects'],
+            exclude: ['secret'],
+        },
         show: {
             allowedIncludes: ['tags', 'experiences', 'projects'],
             exclude: ['secret'],
@@ -192,6 +196,23 @@ describe('relation load strategy', () => {
         expect(body.tags).toHaveLength(2);
         expect(body.experiences).toHaveLength(3);
         expect(body.projects).toHaveLength(4);
+    });
+
+    it('index loads every collection per query', async () => {
+        await seed();
+        const find = jest.spyOn(service.repository, 'find');
+
+        const response = await request(app.getHttpServer())
+            .get('/rls-profiles?include=tags,experiences,projects')
+            .expect(200);
+
+        expect(find).toHaveBeenCalledWith(expect.objectContaining({ relationLoadStrategy: 'query' }));
+        const rows = response.body.data ?? response.body;
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows[0].secret).toBeUndefined();
+        expect(rows[0].tags).toHaveLength(2);
+        expect(rows[0].experiences).toHaveLength(3);
+        expect(rows[0].projects).toHaveLength(4);
     });
 
     it('update loads collections per query and still removes orphaned rows', async () => {

@@ -92,11 +92,37 @@ export class CrudService<T extends EntityType> {
      * 관계 로드 방식.
      * 여러 컬렉션 관계를 한 번의 JOIN으로 읽으면 행 수가 각 컬렉션 크기의 곱이 되어
      * (예: 10개 컬렉션 × 각 5~10행 = 수십만 행) 메모리가 터진다. 관계별 개별 쿼리로 읽는다.
-     * 'query' 방식은 기본키로 관계를 묶으므로, select에서 기본키가 빠진 경우에만 JOIN을 유지한다.
+     * 'query' 방식은 기본키로 관계를 묶으므로, 호출부에서 관계 로드 시 기본키를 항상 내부 select에 포함한다.
      */
-    private relationLoadStrategyFor(select?: string[]): 'query' | 'join' {
-        if (!select) return 'query';
-        return this.primaryKey.every((key) => select.includes(key)) ? 'query' : 'join';
+    private relationLoadStrategyFor(): 'query' {
+        return 'query';
+    }
+
+    private hasRelations(relations: unknown): boolean {
+        if (Array.isArray(relations)) return relations.length > 0;
+        return Boolean(relations && typeof relations === 'object' && Object.keys(relations).length > 0);
+    }
+
+    private get primaryKeyPaths(): string[] {
+        return this.repository.metadata.primaryColumns.map((column) => column.propertyPath);
+    }
+
+    private stripHiddenPrimaryKeys(target: unknown, hiddenPrimaryKeys: string[]): void {
+        if (hiddenPrimaryKeys.length === 0 || !target || typeof target !== 'object') return;
+        for (const path of hiddenPrimaryKeys) {
+            const segments = path.split('.');
+            let current: unknown = target;
+            for (let i = 0; i < segments.length - 1; i++) {
+                if (!current || typeof current !== 'object') {
+                    current = undefined;
+                    break;
+                }
+                current = (current as Record<string, unknown>)[segments[i]];
+            }
+            if (current && typeof current === 'object') {
+                delete (current as Record<string, unknown>)[segments[segments.length - 1]];
+            }
+        }
     }
 
     /**
@@ -469,12 +495,21 @@ export class CrudService<T extends EntityType> {
                 }
 
                 // 2단계: repository.find()로 관계를 포함한 실제 데이터 로딩
+                const rawSelect = Array.isArray(crudReadManyRequest.findOptions.select)
+                    ? (crudReadManyRequest.findOptions.select as string[])
+                    : undefined;
+                const hiddenPrimaryKeys =
+                    rawSelect && this.hasRelations(crudReadManyRequest.findOptions.relations)
+                        ? this.primaryKeyPaths.filter((key) => !rawSelect.includes(key))
+                        : [];
+                const querySelect = hiddenPrimaryKeys.length > 0 && rawSelect ? [...rawSelect, ...hiddenPrimaryKeys] : crudReadManyRequest.findOptions.select;
                 const entities = await this.repository.find({
                     where: { [primaryKeyName]: In(ids) } as any,
                     relations: crudReadManyRequest.findOptions.relations,
-                    select: crudReadManyRequest.findOptions.select,
+                    select: querySelect as any,
                     withDeleted: crudReadManyRequest.findOptions.withDeleted,
                     order: crudReadManyRequest.findOptions.order,
+                    relationLoadStrategy: this.relationLoadStrategyFor(),
                 });
 
                 // ID 순서대로 정렬 (QueryBuilder의 정렬 순서 유지)
@@ -484,6 +519,9 @@ export class CrudService<T extends EntityType> {
                     const indexB = idIndexMap.get((b as any)[primaryKeyName]) ?? 0;
                     return indexA - indexB;
                 });
+                for (const entity of entities) {
+                    this.stripHiddenPrimaryKeys(entity, hiddenPrimaryKeys);
+                }
 
                 if (crudReadManyRequest.pagination.isNext) {
                     return { entities, total: crudReadManyRequest.pagination.nextTotal() };
@@ -497,7 +535,26 @@ export class CrudService<T extends EntityType> {
                 return { entities, total };
             } else {
                 // 단순 관계는 기존 방식 사용 (repository.find)
-                const findEntities = this.repository.find({ ...crudReadManyRequest.findOptions });
+                const rawSelect = Array.isArray(crudReadManyRequest.findOptions.select)
+                    ? (crudReadManyRequest.findOptions.select as string[])
+                    : undefined;
+                const hiddenPrimaryKeys =
+                    rawSelect && this.hasRelations(crudReadManyRequest.findOptions.relations)
+                        ? this.primaryKeyPaths.filter((key) => !rawSelect.includes(key))
+                        : [];
+                const querySelect = hiddenPrimaryKeys.length > 0 && rawSelect ? [...rawSelect, ...hiddenPrimaryKeys] : crudReadManyRequest.findOptions.select;
+                const findEntities = this.repository
+                    .find({
+                        ...crudReadManyRequest.findOptions,
+                        select: querySelect as any,
+                        relationLoadStrategy: this.relationLoadStrategyFor(),
+                    })
+                    .then((rows) => {
+                        for (const row of rows) {
+                            this.stripHiddenPrimaryKeys(row, hiddenPrimaryKeys);
+                        }
+                        return rows;
+                    });
 
                 if (crudReadManyRequest.pagination.isNext) {
                     const entities = await findEntities;
@@ -581,12 +638,16 @@ export class CrudService<T extends EntityType> {
         const select = (crudReadOneRequest.selectColumns ?? this.columnNames).filter(
             (columnName) => !crudReadOneRequest.excludedColumns?.includes(columnName),
         );
+        const hiddenPrimaryKeys = this.hasRelations(crudReadOneRequest.relations)
+            ? this.primaryKeyPaths.filter((key) => !select.includes(key))
+            : [];
+        const querySelect = hiddenPrimaryKeys.length > 0 ? [...select, ...hiddenPrimaryKeys] : select;
         const entity = await this.repository.findOne({
-            select,
+            select: querySelect,
             where: processedParams as FindOptionsWhere<T>,
             withDeleted: crudReadOneRequest.softDeleted,
             relations: crudReadOneRequest.relations,
-            relationLoadStrategy: this.relationLoadStrategyFor(select),
+            relationLoadStrategy: this.relationLoadStrategyFor(),
         });
 
         if (_.isNil(entity)) {
@@ -602,7 +663,9 @@ export class CrudService<T extends EntityType> {
         }
 
         // 5. Transform entity to plain object to apply @Exclude decorators
+        this.stripHiddenPrimaryKeys(processedEntity, hiddenPrimaryKeys);
         const transformedEntity = this.transformEntityToPlain(processedEntity);
+        this.stripHiddenPrimaryKeys(transformedEntity, hiddenPrimaryKeys);
 
         return createCrudResponse(transformedEntity, {
             includedRelations: crudReadOneRequest.relations,

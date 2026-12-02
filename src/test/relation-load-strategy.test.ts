@@ -169,6 +169,31 @@ describe('relation load strategy', () => {
         expect(body.projects.map((row: Project) => row.title).sort()).toEqual(['p1', 'p2', 'p3', 'p4']);
     });
 
+    it('show still uses query strategy and omits primary key from response when selectColumns excludes id', async () => {
+        const profile = await seed();
+        const findOne = jest.spyOn(service.repository, 'findOne');
+
+        const response = await service.handleShow({
+            params: { id: profile.id },
+            selectColumns: ['name'],
+            relations: ['tags', 'experiences', 'projects'],
+            softDeleted: false,
+        } as any);
+
+        expect(findOne).toHaveBeenCalledWith(
+            expect.objectContaining({
+                select: expect.arrayContaining(['name', 'id']),
+                relationLoadStrategy: 'query',
+            }),
+        );
+        const body = (response as any).data ?? response;
+        expect(body.id).toBeUndefined();
+        expect(body.name).toBe('profile');
+        expect(body.tags).toHaveLength(2);
+        expect(body.experiences).toHaveLength(3);
+        expect(body.projects).toHaveLength(4);
+    });
+
     it('update loads collections per query and still removes orphaned rows', async () => {
         const profile = await seed();
         const findOne = jest.spyOn(service.repository, 'findOne');

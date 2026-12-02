@@ -103,10 +103,25 @@ export class CrudService<T extends EntityType> {
         return Boolean(relations && typeof relations === 'object' && Object.keys(relations).length > 0);
     }
 
+    private get primaryKeyPaths(): string[] {
+        return this.repository.metadata.primaryColumns.map((column) => column.propertyPath);
+    }
+
     private stripHiddenPrimaryKeys(target: unknown, hiddenPrimaryKeys: string[]): void {
         if (hiddenPrimaryKeys.length === 0 || !target || typeof target !== 'object') return;
-        for (const key of hiddenPrimaryKeys) {
-            delete (target as Record<string, unknown>)[key];
+        for (const path of hiddenPrimaryKeys) {
+            const segments = path.split('.');
+            let current: unknown = target;
+            for (let i = 0; i < segments.length - 1; i++) {
+                if (!current || typeof current !== 'object') {
+                    current = undefined;
+                    break;
+                }
+                current = (current as Record<string, unknown>)[segments[i]];
+            }
+            if (current && typeof current === 'object') {
+                delete (current as Record<string, unknown>)[segments[segments.length - 1]];
+            }
         }
     }
 
@@ -485,7 +500,7 @@ export class CrudService<T extends EntityType> {
                     : undefined;
                 const hiddenPrimaryKeys =
                     rawSelect && this.hasRelations(crudReadManyRequest.findOptions.relations)
-                        ? this.primaryKey.filter((key) => !rawSelect.includes(key))
+                        ? this.primaryKeyPaths.filter((key) => !rawSelect.includes(key))
                         : [];
                 const querySelect = hiddenPrimaryKeys.length > 0 && rawSelect ? [...rawSelect, ...hiddenPrimaryKeys] : crudReadManyRequest.findOptions.select;
                 const entities = await this.repository.find({
@@ -525,7 +540,7 @@ export class CrudService<T extends EntityType> {
                     : undefined;
                 const hiddenPrimaryKeys =
                     rawSelect && this.hasRelations(crudReadManyRequest.findOptions.relations)
-                        ? this.primaryKey.filter((key) => !rawSelect.includes(key))
+                        ? this.primaryKeyPaths.filter((key) => !rawSelect.includes(key))
                         : [];
                 const querySelect = hiddenPrimaryKeys.length > 0 && rawSelect ? [...rawSelect, ...hiddenPrimaryKeys] : crudReadManyRequest.findOptions.select;
                 const findEntities = this.repository
@@ -624,7 +639,7 @@ export class CrudService<T extends EntityType> {
             (columnName) => !crudReadOneRequest.excludedColumns?.includes(columnName),
         );
         const hiddenPrimaryKeys = this.hasRelations(crudReadOneRequest.relations)
-            ? this.primaryKey.filter((key) => !select.includes(key))
+            ? this.primaryKeyPaths.filter((key) => !select.includes(key))
             : [];
         const querySelect = hiddenPrimaryKeys.length > 0 ? [...select, ...hiddenPrimaryKeys] : select;
         const entity = await this.repository.findOne({
